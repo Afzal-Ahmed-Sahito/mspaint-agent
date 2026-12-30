@@ -1026,14 +1026,14 @@ def render_sky_citadel_layers(width: int = 960, height: int = 540, seed: int = 4
     L3_mask = np.zeros((H, W), dtype=np.float32)
 
     hcx, hty = W * 0.585, H * 0.52
-    hero_rock, hero_rmask, hero_rtop = _render_floating_rock_mass(
+    hero_rock, hero_rmask, _ = _render_floating_rock_mass(
         H, W, hcx, hty, half_w=186 * sc, depth_h=214 * sc, sc=sc, seed=seed + 401, asym=0.14
     )
     L3_canvas = np.where(hero_rmask[..., None], hero_rock, L3_canvas)
     L3_mask = np.maximum(L3_mask, hero_rmask.astype(np.float32))
 
     sat_cx, sat_ty = W * 0.365, H * 0.605
-    sat_rock, sat_rmask, sat_rtop = _render_floating_rock_mass(
+    sat_rock, sat_rmask, _ = _render_floating_rock_mass(
         H, W, sat_cx, sat_ty, half_w=54 * sc, depth_h=92 * sc, sc=sc, seed=seed + 433, asym=-0.20
     )
     L3_canvas = np.where(sat_rmask[..., None], sat_rock, L3_canvas)
@@ -1060,7 +1060,6 @@ def render_sky_citadel_layers(width: int = 960, height: int = 540, seed: int = 4
         x1, y1, x2, y2 = max(0, int(x1)), max(0, int(y1)), min(W, int(x2)), min(H, int(y2))
         if x2 <= x1 or y2 <= y1:
             return
-        xm = int(x1 + (x2 - x1) * split_ratio)
         w_loc, h_loc = x2 - x1, y2 - y1
         # Vertical warm-to-cool ambient gradient + subtle masonry texture!
         ty_r = np.linspace(0.0, 1.0, h_loc, dtype=np.float32)[:, None]

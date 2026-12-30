@@ -1,8 +1,10 @@
 # MS Paint Agent (Windows 11)
 
+[![CI](https://github.com/Afzal-Ahmed-Sahito/mspaint-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Afzal-Ahmed-Sahito/mspaint-agent/actions/workflows/ci.yml)
+
 > **Turn Windows 11 Microsoft Paint into a real-time, closed-loop, multi-layer AI & procedural art studio — with zero external UIA dependencies.**
 
-A portable Python toolkit and **AI Agent Skill (`SKILL.md`)** that drives native Windows 11 Microsoft Paint (`mspaint.exe`) with pixel-accurate brush physics, synthetic stylus pressure tapering, lossless merged-layer canvas feedback, CIELAB perceptual glazing, and 60 fps speedpaint timelapse recording.
+A portable Python toolkit, **MCP server (`scripts/mcp_server.py`)**, and **AI Agent Skill (`SKILL.md`)** that drives native Windows 11 Microsoft Paint (`mspaint.exe`) with pixel-accurate brush physics, synthetic stylus pressure tapering, lossless merged-layer canvas feedback, CIELAB perceptual glazing, verifiable run stats (`.stats.json`), and 30 fps live capture exported to 60 fps speedpaint timelapses.
 
 ---
 
@@ -10,10 +12,16 @@ A portable Python toolkit and **AI Agent Skill (`SKILL.md`)** that drives native
 
 Every artwork below was painted stroke-by-stroke directly inside native `mspaint.exe` using real MS Paint brushes, layers, and sliders.
 
-### 5-Stage Live Morphing Showcase (Zero External Reference Images)
+### 5-Stage Live Morphing Showcase (Reproducible Pure-Math Code in `examples/metamorphic_5stage/`)
 <p align="center">
   <img src="./assets/01_metamorphic_5stage.png" alt="5-Stage Live Morphing Masterpiece in Windows 11 MS Paint" width="880" />
 </p>
+
+> Reproduce all 5 aligned stages across 5 native MS Paint layers (`Sunset Over Ocean → Bioluminescent Jellyfish → Enchanted Spirit Tree → Floating Crystal Planet → The Eye of the World`) with zero external images:
+> ```bash
+> python examples/metamorphic_5stage/generate_stages.py --out-dir ./metamorphic_out
+> python examples/metamorphic_5stage/paint_metamorphic.py --dir ./metamorphic_out --simulate  # or --live
+> ```
 
 ### Original Zero-Reference Artworks (Pure-Math 3D Vision → Live MS Paint)
 | 4-Layer Semantic + 2× Supersampled (`sky-citadel`) | Oil & Watercolor + `PT_PEN` Taper (`stormy-lighthouse`) |
@@ -52,8 +60,12 @@ Every artwork below was painted stroke-by-stroke directly inside native `mspaint
   - Exports genuine editable multi-layer `.paint` (HEIF `ftypmif1`) project files, native transparent RGBA PNG stickers/sprites, and `chroma_key_erase()` alpha cutouts
 - **Universal Auto-Calibration for Any Windows 11 PC**
   - Theme-independent (**Light Mode & Dark Mode**), **DPI-aware (`100%–200%`)**, **ultrawide & multi-monitor safe**, and **PC-speed calibrated** (auto-benchmarks stroke recall and modal latency)
+- **Verifiable Run Stats (`<output>.stats.json`) & Safe Exports**
+  - Every `--simulate` and `--live` run automatically writes a JSON report with exact stroke counts, layer count, duration, PSNR, and CIELAB ΔE; `.paint` project saving refuses to overwrite existing files unless `--overwrite-project` is passed
+- **Zero-Dependency MCP Server (`scripts/mcp_server.py`)**
+  - Pure-stdlib JSON-RPC 2.0 stdio MCP server exposing `list_capabilities`, `calibrate`, `simulate`, `paint_world`, `paint_image`, and `paint_procedural`
 - **Built-In Safety**
-  - Hold **`Esc`** at any moment to cleanly abort live painting and finalize recordings; refuses to overwrite/kill an open MS Paint window unless `--force-close` is passed
+  - Hold **`Esc`** to abort live painting and finalize recordings; refuses to touch an already-open MS Paint window unless `--force-close` is passed
 
 ---
 
@@ -123,6 +135,25 @@ python scripts/procedural_studio.py --demo v3-emblem --output emblem_rgba.png --
 
 ---
 
+## Using as an MCP Server
+
+Add `scripts/mcp_server.py` (pure Python stdlib, zero extra MCP packages needed) to any MCP-compatible client (Claude Desktop, Claude Code, Cursor, Antigravity, etc.):
+
+```json
+{
+  "mcpServers": {
+    "mspaint-agent": {
+      "command": "python",
+      "args": ["/absolute/path/to/mspaint-agent/scripts/mcp_server.py"]
+    }
+  }
+}
+```
+
+Tools exposed: `list_capabilities`, `calibrate`, `simulate`, `paint_world`, `paint_image`, `paint_procedural`.
+
+---
+
 ## Using as an AI Agent Skill
 
 This repository follows the standard `SKILL.md` format and works with **Google Antigravity**, **Claude Code**, **Cursor**, **Codex**, and any agent supporting `SKILL.md` folders:
@@ -140,34 +171,42 @@ Place the `mspaint-agent` folder in your agent's skill root (for example `~/.gem
 
 ```text
 mspaint-agent/
-├── SKILL.md                           # Agent Skill entrypoint & workflow instructions
-├── README.md                          # Project overview, gallery & quickstart
-├── requirements.txt                   # pillow, numpy, opencv-python
-├── LICENSE                            # MIT License
-├── assets/                            # Curated live MS Paint showcase gallery PNGs
+├── SKILL.md                                    # Agent Skill entrypoint & workflow instructions
+├── README.md                                   # Project overview, gallery & quickstart
+├── requirements.txt                            # pillow, numpy, opencv-python
+├── LICENSE                                     # MIT License
+├── .github/workflows/ci.yml                    # Offline CI tests (Windows + Ubuntu)
+├── assets/                                     # Curated live MS Paint showcase gallery PNGs
 ├── examples/
-│   └── custom_sumie_pass_plan.json    # Example custom JSON style for --pass-plan
+│   ├── custom_sumie_pass_plan.json             # Example custom JSON style for --pass-plan
+│   └── metamorphic_5stage/                     # Complete 5-stage / 5-layer morphing showcase
+│       ├── generate_stages.py                  # Pure-math 2x-supersampled 5-stage synthesizer
+│       └── paint_metamorphic.py                # 5-layer live & offline metamorphic painter
 ├── references/
-│   ├── win11-paint-internals.md       # UIA COM IIDs, exact brush LUTs, PT_PEN & scaling notes
-│   ├── style-recipes.md               # Playbook for all 10 built-in styles + custom plans
-│   └── zero-reference-studio.md       # Guide for authoring original pure-math & procedural art
-└── scripts/
-    ├── calibrate_mspaint.py           # Display/theme/DPI/PC-speed auto-calibrator
-    ├── mspaint_driver.py              # Pure-ctypes UIA + PT_PEN + Win32 SendInput driver
-    ├── paint_artwork.py               # Closed-loop CIELAB multi-style painting engine
-    ├── math_worlds.py                 # Pure-math 3D scene synthesizers (6 built-in examples)
-    └── procedural_studio.py           # Direct multi-layer procedural & transparent RGBA studio
+│   ├── win11-paint-internals.md                # UIA COM IIDs, exact brush LUTs, PT_PEN & scaling notes
+│   ├── style-recipes.md                        # Playbook for all 10 built-in styles + custom plans
+│   └── zero-reference-studio.md                # Guide for authoring original pure-math & procedural art
+├── scripts/
+│   ├── calibrate_mspaint.py                    # Display/theme/DPI/PC-speed auto-calibrator
+│   ├── mcp_server.py                           # Zero-dependency stdio MCP server wrapper
+│   ├── mspaint_driver.py                       # Pure-ctypes UIA + PT_PEN + Win32 SendInput driver
+│   ├── paint_artwork.py                        # Closed-loop CIELAB multi-style painting engine
+│   ├── math_worlds.py                          # Pure-math 3D scene synthesizers (6 built-in examples)
+│   └── procedural_studio.py                    # Direct multi-layer procedural & transparent RGBA studio
+└── tests/
+    └── test_offline.py                         # Offline unit, math, stats & MCP integration tests
 ```
 
 ---
 
-## Safety & Good-to-Know Notes
+## Safety & Local Behavior (Read Before Running Live)
 
-- **Emergency Stop:** Hold **`Esc`** at any time during live painting to abort cleanly.
-- **Don't Move the Mouse While Painting Live:** Because the engine drives real Win32 pointer/stylus events (`SendInput` / `InjectSyntheticPointerInput`), avoid interacting with the desktop while a live pass is running.
-- **Open Paint Windows:** By default, scripts will refuse to kill an already-running `mspaint.exe` window so you never lose unsaved drawings. Close Paint manually or pass `--force-close`.
-- **Clipboard Usage:** `CopyMergedCanvas` and `--fast-palette` use the Windows clipboard during painting; save anything important from your clipboard first.
-- **Microsoft Paint Updates:** Microsoft updates `mspaint.exe` via the Microsoft Store; if a future UI update shifts buttons or flyouts, simply re-run `python scripts/calibrate_mspaint.py`.
+- **Real Mouse & Keyboard Control:** Live mode drives Win32 pointer/stylus events (`SendInput` / `InjectSyntheticPointerInput`), so avoid using the desktop while a live run is active. Hold **`Esc`** to abort — abort checks run between tool actions and inside polyline/stylus stroke loops.
+- **Open MS Paint Windows (`--force-close`):** By default, scripts refuse to start if `mspaint.exe` is already running so unsaved drawings are never lost. Passing `--force-close` runs `taskkill /F /IM mspaint.exe`, which terminates **all** running Paint windows (save any open work first).
+- **Project File Overwrite Guard:** Saving a `.paint` project refuses to overwrite an existing file unless `--overwrite-project` is explicitly passed.
+- **Clipboard & Calibration Internals:** `CopyMergedCanvas` and `--fast-palette` use and overwrite the Windows clipboard during painting; `calibrate_mspaint.py` runs a one-time PowerShell `UIAutomationClient` inspection on the idle Paint window.
+- **Full-Screen Video Capture:** `--record` captures your entire primary monitor via `ffmpeg gdigrab` at 30 fps by default (configurable up to 60 fps via `--record-fps`). Timelapses export at 60 fps (at 2×+ speed, every exported frame is drawn from real captured frames; end-hold frames clone the final reveal).
+- **Microsoft Paint Updates:** Microsoft updates `mspaint.exe` via the Microsoft Store; if a future UI update shifts controls, re-run `python scripts/calibrate_mspaint.py`.
 
 ---
 

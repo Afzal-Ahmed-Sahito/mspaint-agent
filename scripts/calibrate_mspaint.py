@@ -29,8 +29,6 @@ from mspaint_driver import (
     press_combo,
     screen_size,
     send_vk,
-    type_text,
-    user32,
 )
 
 PS_UIA_INSPECT = r"""
@@ -101,7 +99,7 @@ def detect_menu_item_ys(before_rgb: np.ndarray, after_rgb: np.ndarray, x_hint: i
                         expected_count: int, dpi_scale: float = 1.0):
     """Theme-independent (Light & Dark Mode) + DPI-aware flyout row detector."""
     diff = np.mean(np.abs(after_rgb.astype(np.float32) - before_rgb.astype(np.float32)), axis=2)
-    h, w = diff.shape
+    _, w = diff.shape
     pad_l = int(round(180 * dpi_scale))
     pad_r = int(round(260 * dpi_scale))
     x1 = max(0, x_hint - pad_l)
@@ -346,7 +344,7 @@ def run_calibration(out_path: Path, force_close: bool = False):
                 accents.append((int(ry + ctb[idx_b][1]), int(rx + ctb[idx_b][0]), int(stb[idx_b, cv2.CC_STAT_WIDTH]), int(stb[idx_b, cv2.CC_STAT_AREA])))
         accents.sort(key=lambda t: t[0])
         if len(accents) >= 3:
-            pct_y, pct_x = accents[0][0], accents[0][1]
+            pct_y = accents[0][0]
             link_y, link_x = accents[1][0], accents[1][1]
             ok_rs_y, ok_rs_x = accents[-1][0], accents[-1][1]
             skew_y = int(round(link_y + (ok_rs_y - link_y) * 0.59))

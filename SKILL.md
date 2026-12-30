@@ -24,7 +24,7 @@ Paint original zero-reference artworks, experimental custom-styled illustrations
 - **15× faster zero-popup Palette Scratchpad** color picking via `I` (`Color Picker`)
 - **Gamut-Safe Inverse Alpha-Over Glazing** & **CIELAB perceptual chroma-overshoot protection**
 - **10 built-in artistic styles + open-ended custom `--pass-plan` JSON pipelines + direct `MSPaintDriver` freehand API**
-- **Native multi-layer `.paint` project export**, **32-bit transparent RGBA export**, **chroma-key alpha cutout**, and **60 fps timelapse recording**
+- **Native multi-layer `.paint` project export** (with overwrite protection), **32-bit transparent RGBA export**, **chroma-key alpha cutout**, **verifiable `<stem>.stats.json` run reports**, **zero-dependency MCP server (`scripts/mcp_server.py`)**, and **30 fps live capture → 60 fps timelapse recording**
 
 > [!IMPORTANT]
 > **Creative Integrity & Reference Policy:**
@@ -36,8 +36,8 @@ Paint original zero-reference artworks, experimental custom-styled illustrations
 - **OS:** Windows 11 (English UI recommended for UIA element names) with modern Microsoft Paint (`mspaint.exe` `11.2611+`).
 - **Python 3.10+:** `pip install -r requirements.txt` (`pillow`, `numpy`, `opencv-python`).
 - **Recording (optional):** `ffmpeg` on `PATH`.
-- **Emergency Abort:** Hold **`Esc`** at any time during live painting to safely stop execution and finalize any active recording.
-- **Unsaved Work & Clipboard Notice:** Save and close any open MS Paint window first (pass `--force-close` only if you want scripts to restart Paint automatically). Live painting uses the Windows clipboard for lossless capture and scratchpad swatches.
+- **Emergency Abort:** Hold **`Esc`** during live painting to safely stop execution (checked between actions and inside stroke loops) and finalize any active recording.
+- **Unsaved Work, Overwrite Guard, & Clipboard Notice:** Save and close any open MS Paint window first (`--force-close` kills *all* running `mspaint.exe` windows). Saving `.paint` projects refuses to overwrite existing files unless `--overwrite-project` is passed. Live painting overwrites the Windows clipboard (`CopyMergedCanvas` / `--fast-palette`), calibration runs a one-time PowerShell UIA query on idle Paint, and `--record` captures the full primary display at 30 fps (configurable via `--record-fps`).
 
 ## Step 1 — Calibrate Once Per Display / Theme / DPI / PC
 

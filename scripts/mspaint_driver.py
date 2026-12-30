@@ -500,19 +500,23 @@ class SyntheticPen:
             POINTER_FLAG_PRIMARY | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN | POINTER_FLAG_FIRSTBUTTON,
             pressures[0], pflags, tilt_x, tilt_y,
         )
-        time.sleep(max(0.0035, step_sleep))
-        for (px, py), pr in zip(screen_pts[1:], pressures[1:]):
-            self._inject(
-                px, py,
-                POINTER_FLAG_PRIMARY | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE | POINTER_FLAG_FIRSTBUTTON,
-                pr, pflags, tilt_x, tilt_y,
-            )
-            time.sleep(step_sleep)
-        lx, ly = screen_pts[-1]
-        self._inject(lx, ly, POINTER_FLAG_PRIMARY | POINTER_FLAG_INRANGE | POINTER_FLAG_UP, 0, pflags, tilt_x, tilt_y)
-        time.sleep(0.004)
-        self._inject(lx, ly, POINTER_FLAG_PRIMARY | POINTER_FLAG_UPDATE, 0, pflags, tilt_x, tilt_y)
-        time.sleep(0.010)
+        lx, ly = x0, y0
+        try:
+            time.sleep(max(0.0035, step_sleep))
+            for (px, py), pr in zip(screen_pts[1:], pressures[1:]):
+                check_abort()
+                lx, ly = px, py
+                self._inject(
+                    px, py,
+                    POINTER_FLAG_PRIMARY | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE | POINTER_FLAG_FIRSTBUTTON,
+                    pr, pflags, tilt_x, tilt_y,
+                )
+                time.sleep(step_sleep)
+        finally:
+            self._inject(lx, ly, POINTER_FLAG_PRIMARY | POINTER_FLAG_INRANGE | POINTER_FLAG_UP, 0, pflags, tilt_x, tilt_y)
+            time.sleep(0.004)
+            self._inject(lx, ly, POINTER_FLAG_PRIMARY | POINTER_FLAG_UPDATE, 0, pflags, tilt_x, tilt_y)
+            time.sleep(0.010)
         return ok
 
 
@@ -824,6 +828,7 @@ class MSPaintDriver:
     def __init__(self, calibration: dict = None, config_path: str = None, use_uia: bool = True, use_pen: bool = True):
         self.cal = calibration if calibration is not None else load_calibration(config_path)
         self.hwnd = None
+        self._launched_pid = None
         self.canvas_w = 405
         self.canvas_h = 540
         self.sx = 0
@@ -915,21 +920,39 @@ class MSPaintDriver:
         best_k = min(smap.keys(), key=lambda k: abs(int(k) - int(diameter)))
         return int(smap[best_k])
 
+    def close_launched_paint(self):
+        """Closes ONLY the specific mspaint.exe window/PID spawned by this driver instance."""
+        WM_CLOSE = 0x0010
+        if self.hwnd:
+            try:
+                user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
+                time.sleep(0.35)
+            except Exception:
+                pass
+        if self._launched_pid:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(int(self._launched_pid)), "/F"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                )
+            except Exception:
+                pass
+            self._launched_pid = None
+
     def _find_paint_window(self, timeout: float = 8.0):
         """Finds actual mspaint.exe top-level window (never fooled by browser/IDE titles containing 'Paint')."""
         WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         t0 = time.time()
         while time.time() - t0 < timeout:
-            found = None
+            matches = []
             def enum_cb(h, _):
-                nonlocal found
                 if not user32.IsWindowVisible(h):
                     return True
                 cbuf = ctypes.create_unicode_buffer(128)
                 user32.GetClassNameW(h, cbuf, 128)
                 if cbuf.value == "MSPaintApp":
-                    found = h
+                    matches.append(h)
                     return False
                 pid = wt.DWORD(0)
                 user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
@@ -941,14 +964,14 @@ class MSPaintDriver:
                             sz = wt.DWORD(512)
                             if kernel32.QueryFullProcessImageNameW(hp, 0, pbuf, ctypes.byref(sz)):
                                 if pbuf.value.lower().endswith("\\mspaint.exe"):
-                                    found = h
+                                    matches.append(h)
                                     return False
                         finally:
                             kernel32.CloseHandle(hp)
                 return True
             user32.EnumWindows(WNDENUMPROC(enum_cb), 0)
-            if found:
-                return found
+            if matches:
+                return matches[0]
             time.sleep(0.15)
         return None
 
@@ -1031,23 +1054,33 @@ class MSPaintDriver:
         self.canvas_h = int(height)
         Path(png_path).parent.mkdir(parents=True, exist_ok=True)
         if is_paint_running():
-            if not force_close:
-                raise RuntimeError(
-                    "Microsoft Paint is already running. Save and close it first, or pass --force-close to restart it automatically."
-                )
-            subprocess.run(["taskkill", "/F", "/IM", "mspaint.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(0.45 * self.timing_scale)
+            if self._launched_pid:
+                self.close_launched_paint()
+                time.sleep(0.35 * self.timing_scale)
+            if is_paint_running():
+                if not force_close:
+                    raise RuntimeError(
+                        "Microsoft Paint is already running. Save and close it first, or pass --force-close "
+                        "(note: --force-close terminates ALL running mspaint.exe windows)."
+                    )
+                subprocess.run(["taskkill", "/F", "/IM", "mspaint.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(0.45 * self.timing_scale)
 
         if transparent:
             Image.new("RGBA", (self.canvas_w, self.canvas_h), (0, 0, 0, 0)).save(png_path)
         else:
             Image.new("RGB", (self.canvas_w, self.canvas_h), (255, 255, 255)).save(png_path)
 
-        subprocess.Popen(["mspaint.exe", str(png_path)])
+        proc = subprocess.Popen(["mspaint.exe", str(png_path)])
+        self._launched_pid = proc.pid
 
         self.hwnd = self._find_paint_window(timeout=10.0 * self.timing_scale)
         if not self.hwnd:
             raise RuntimeError("MS Paint window did not appear.")
+        pid_w = wt.DWORD(0)
+        user32.GetWindowThreadProcessId(self.hwnd, ctypes.byref(pid_w))
+        if pid_w.value:
+            self._launched_pid = int(pid_w.value)
 
         self._move_to_primary_monitor_and_maximize()
         time.sleep(0.65 * self.timing_scale)
@@ -1431,6 +1464,7 @@ class MSPaintDriver:
     # TOOLS (WITH VERIFIED NATIVE HOTKEYS & CLEAN CACHE INVALIDATION)
     # ------------------------------------------------------------------
     def select_brush(self, name_or_idx, force: bool = False):
+        check_abort()
         idx = BRUSH_NAMES[name_or_idx] if isinstance(name_or_idx, str) else int(name_or_idx)
         key = ("brush", idx)
         if not force and self.cur_tool == key:
@@ -1445,6 +1479,7 @@ class MSPaintDriver:
         self.cur_op_pct = None
 
     def select_pencil(self, force: bool = False):
+        check_abort()
         if not force and self.cur_tool == ("pencil", 0):
             return
         self.ensure_focus()
@@ -1456,6 +1491,7 @@ class MSPaintDriver:
         self.cur_op_pct = None
 
     def select_eraser(self, force: bool = False):
+        check_abort()
         if not force and self.cur_tool == ("eraser", 0):
             return
         self.ensure_focus()
@@ -1468,6 +1504,7 @@ class MSPaintDriver:
 
     def flood_fill(self, x: float, y: float, tolerance: float = None):
         """Bucket fill using verified single-key 'B' shortcut + optional exact UIA Fill Tolerance (0..100%)."""
+        check_abort()
         self.ensure_focus()
         press_key(0x42, pause=0.08)  # Verified native single-key 'B' = Fill (Bucket)!
         self.cur_tool = ("fill", 0)
@@ -1508,6 +1545,7 @@ class MSPaintDriver:
             self.set_diameter(outline_px, tool="brush")
 
     def draw_shape(self, x1: float, y1: float, x2: float, y2: float, full_bleed: bool = False):
+        check_abort()
         p1x, p1y = self.to_screen(x1, y1, allow_bleed=full_bleed)
         p2x, p2y = self.to_screen(x2, y2, allow_bleed=full_bleed)
         mouse_move(p1x, p1y); time.sleep(0.015)
@@ -1536,6 +1574,7 @@ class MSPaintDriver:
         click(max(rx1 + 3, self.sx - 20), self.sy + 30, pause=0.08)
 
     def draw_polygon(self, pts, outline_idx: int = 0, fill_idx: int = 1):
+        check_abort()
         if len(pts) < 3:
             return
         self.select_shape("polygon", outline_idx=outline_idx, fill_idx=fill_idx)
@@ -2210,11 +2249,12 @@ class MSPaintDriver:
         press_combo(0x11, 0x53)
         time.sleep(0.55)
 
-    def save_paint_project(self, paint_path: str) -> bool:
+    def save_paint_project(self, paint_path: str, overwrite: bool = False) -> bool:
         """
         Saves the full multi-layer MS Paint project as a genuine native `.paint` (HEIF/ftypmif1) file
         via F12 Save As. Uses locale-independent Win32 #32770 child-window enumeration to switch
         'Save as type' to 'Microsoft Paint Project File (*.paint)' and verifies the ftyp magic header!
+        Refuses to overwrite an existing file unless overwrite=True.
         IMPORTANT: Always call drv.save() BEFORE save_paint_project() if you also want the PNG saved!
         """
         CB_GETCOUNT = 0x0146
@@ -2224,10 +2264,11 @@ class MSPaintDriver:
             target = target.with_suffix(".paint")
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            try:
-                target.unlink()
-            except Exception:
-                pass
+            if not overwrite:
+                raise FileExistsError(
+                    f"Refusing to overwrite existing project file '{target}'. Pass overwrite=True or --overwrite-project."
+                )
+            target.unlink()
 
         self.ensure_focus()
         press_key(0x7B, pause=0.35)  # Verified native F12 -> Save as dialog (#32770)

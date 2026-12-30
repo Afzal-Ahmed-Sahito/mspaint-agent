@@ -297,7 +297,7 @@ def build_cel_shading_plan(target_rgb: np.ndarray, n_colors: int = 10, seed: int
             comp = (cc_lbl == ci).astype(np.uint8)
             # Distance transform finds guaranteed interior point deepest inside region!
             dist = cv2.distanceTransform(comp, cv2.DIST_L2, 5)
-            _, max_v, _, max_loc = cv2.minMaxLoc(dist)
+            _, _, _, max_loc = cv2.minMaxLoc(dist)
             cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if not cnts:
                 continue
@@ -1562,18 +1562,26 @@ def export_timelapse(live_mp4: str, out_mp4: str, speed: float = 8.0, hold_sec: 
     print(f"[Timelapse] Exported {speed}x 60fps timelapse -> {out_mp4}")
 
 
-def _start_recorder(record_path: str):
+def write_run_stats(out_path: Path, stats: dict) -> Path:
+    """Persists verifiable run metrics (strokes, layers, timings, PSNR, deltaE) to <stem>.stats.json."""
+    stats_path = out_path.with_name(out_path.stem + ".stats.json")
+    stats_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    return stats_path
+
+
+def _start_recorder(record_path: str, fps: int = 30):
     Path(record_path).parent.mkdir(parents=True, exist_ok=True)
     sw_scr, sh_scr = screen_size()
+    fps = max(10, min(60, int(fps)))
     cmd = [
-        "ffmpeg", "-y", "-f", "gdigrab", "-framerate", "30",
+        "ffmpeg", "-y", "-f", "gdigrab", "-framerate", str(fps),
         "-offset_x", "0", "-offset_y", "0", "-video_size", f"{sw_scr}x{sh_scr}",
         "-i", "desktop", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", record_path,
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.1)
-    print(f"[REC] Recording {sw_scr}x{sh_scr}@30fps -> {record_path}", flush=True)
+    print(f"[REC] Recording {sw_scr}x{sh_scr}@{fps}fps -> {record_path}", flush=True)
     return proc
 
 
@@ -1609,6 +1617,7 @@ def main():
     ap.add_argument("--fast-palette", action="store_true", help="Use temporary top-layer Palette Scratchpad + Color Picker ('I') for 15x faster zero-popup color selection.")
     ap.add_argument("--pixel-colors", type=int, default=16, help="Palette size for --style pixel-art (default 16) or cel-shading (default 10).")
     ap.add_argument("--save-project", default=None, help="Optional path to also save editable multi-layer .paint project.")
+    ap.add_argument("--overwrite-project", action="store_true", help="Allow overwriting an existing .paint project file.")
     ap.add_argument("--width", type=int, default=0)
     ap.add_argument("--height", type=int, default=0)
     ap.add_argument("--fit-to-window", action="store_true")
@@ -1623,13 +1632,14 @@ def main():
     ap.add_argument("--keep-open", action="store_true", help="Keep MS Paint open after live run for VLM visual critique + surgical touch-up.")
     ap.add_argument("--touchup-json", default=None, help="Attach to already-open MS Paint canvas and execute surgical touch-up JSON spec.")
     ap.add_argument("--record", default=None)
+    ap.add_argument("--record-fps", type=int, default=30, help="Live gdigrab capture framerate (default 30; up to 60).")
     ap.add_argument("--timelapse", default=None)
     ap.add_argument("--speed", type=float, default=8.0)
     ap.add_argument("--sleep", type=float, default=None, help="Per-step mouse sleep in seconds (default: auto-read from calibration.json).")
     ap.add_argument("--signature", default=None)
     ap.add_argument("--config", default=None)
     ap.add_argument("--auto-calibrate", action="store_true", help="Automatically run calibrate_mspaint.py if no matching calibration exists.")
-    ap.add_argument("--force-close", action="store_true", help="Automatically close an already-running MS Paint window before launching.")
+    ap.add_argument("--force-close", action="store_true", help="Terminate ALL running mspaint.exe processes before launching.")
     args = ap.parse_args()
 
     if not args.input and not args.world:
@@ -1675,7 +1685,7 @@ def main():
         rect_att = drv.attach_running(width=w, height=h, fit_to_window=args.fit_to_window, rect_hint_path=str(out_path))
         print(f"[TOUCHUP] Attached rect={rect_att} for {w}x{h} (hold Esc to abort)", flush=True)
         use_inv_tu = not bool(args.no_inverse_glaze)
-        ffmpeg_proc = _start_recorder(args.record) if args.record else None
+        ffmpeg_proc = _start_recorder(args.record, fps=args.record_fps) if args.record else None
         aborted = False
         try:
             n_ops = run_surgical_touchup_live(
@@ -1710,7 +1720,7 @@ def main():
             _stop_recorder(ffmpeg_proc, args.record)
             if args.save_project and not aborted:
                 try:
-                    ok_proj = drv.save_paint_project(args.save_project)
+                    ok_proj = drv.save_paint_project(args.save_project, overwrite=args.overwrite_project)
                     print(f"[TOUCHUP] Saved editable .paint project -> {args.save_project} (ok={ok_proj})", flush=True)
                 except Exception as e:
                     print(f"[TOUCHUP] .paint save skipped: {e}", flush=True)
@@ -1737,7 +1747,14 @@ def main():
                 out_path.with_name(out_path.stem + "_comparison.png")
             )
             tot_runs = sum(len(r) for _, r in pix_batches)
-            print(f"[SIM PIXEL-ART] {w}x{h} ({len(pix_pal)} colors, Bayer 4x4 + HueShift + Sel-Out): {tot_runs} runs | PSNR={compute_psnr(target, pix_img):.2f} dB | dE={compute_mean_delta_e(target, pix_img):.2f} -> {out_path}")
+            psnr_px = round(compute_psnr(target, pix_img), 2)
+            de_px = round(compute_mean_delta_e(target, pix_img), 2)
+            write_run_stats(out_path, {
+                "mode": "simulate", "style": "pixel-art", "world": args.world,
+                "width": w, "height": h, "layers": 1, "total_strokes": tot_runs,
+                "palette_colors": len(pix_pal), "psnr_db": psnr_px, "mean_delta_e": de_px,
+            })
+            print(f"[SIM PIXEL-ART] {w}x{h} ({len(pix_pal)} colors, Bayer 4x4 + HueShift + Sel-Out): {tot_runs} runs | PSNR={psnr_px:.2f} dB | dE={de_px:.2f} -> {out_path}")
             return
         cal = cal_cached if cal_cached is not None else load_calibration(args.config, auto_calibrate=args.auto_calibrate, force_close=args.force_close)
         drv = MSPaintDriver(calibration=cal, use_pen=False)
@@ -1749,7 +1766,7 @@ def main():
         zoom_pct = max(100, min(400, max_z_w, max_z_h))
         if zoom_pct > 100:
             drv.set_zoom_percent(zoom_pct, settle_canvas=True, any_color=False)
-        ffmpeg_proc = _start_recorder(args.record) if args.record else None
+        ffmpeg_proc = _start_recorder(args.record, fps=args.record_fps) if args.record else None
         t0 = time.time()
         tot_s = 0
         aborted = False
@@ -1792,7 +1809,7 @@ def main():
             _stop_recorder(ffmpeg_proc, args.record)
             if args.save_project and not args.keep_open and not aborted:
                 try:
-                    ok_proj = drv.save_paint_project(args.save_project)
+                    ok_proj = drv.save_paint_project(args.save_project, overwrite=args.overwrite_project)
                     print(f"[LIVE] Saved editable .paint project -> {args.save_project} (ok={ok_proj})", flush=True)
                 except Exception as e:
                     print(f"[LIVE] .paint save skipped: {e}", flush=True)
@@ -1821,13 +1838,20 @@ def main():
             Image.fromarray(np.hstack([target, pred]) if w <= h else np.vstack([target, pred])).save(
                 out_path.with_name(out_path.stem + "_comparison.png")
             )
-            print(f"[SIM CEL-SHADING] {w}x{h} ({cel_k} tones, {len(regions)} regions, {len(primary_ink)+len(fine_ink)} ink strokes): PSNR={compute_psnr(target, pred):.2f} dB | dE={compute_mean_delta_e(target, pred):.2f}")
+            psnr_cs = round(compute_psnr(target, pred), 2)
+            de_cs = round(compute_mean_delta_e(target, pred), 2)
+            write_run_stats(out_path, {
+                "mode": "simulate", "style": "cel-shading", "world": args.world,
+                "width": w, "height": h, "layers": 2, "regions": len(regions),
+                "total_strokes": len(primary_ink) + len(fine_ink), "psnr_db": psnr_cs, "mean_delta_e": de_cs,
+            })
+            print(f"[SIM CEL-SHADING] {w}x{h} ({cel_k} tones, {len(regions)} regions, {len(primary_ink)+len(fine_ink)} ink strokes): PSNR={psnr_cs:.2f} dB | dE={de_cs:.2f}")
             return
         cal = cal_cached if cal_cached is not None else load_calibration(args.config, auto_calibrate=args.auto_calibrate, force_close=args.force_close)
         drv = MSPaintDriver(calibration=cal, use_pen=False)
         drv.launch(str(out_path), width=w, height=h, fit_to_window=args.fit_to_window, force_close=args.force_close)
         use_native_cap = bool(args.native_capture) or args.fit_to_window or (drv.sw < drv.canvas_w) or (drv.sh < drv.canvas_h)
-        ffmpeg_proc = _start_recorder(args.record) if args.record else None
+        ffmpeg_proc = _start_recorder(args.record, fps=args.record_fps) if args.record else None
         t0 = time.time()
         tot_s = 0
         aborted = False
@@ -1911,7 +1935,7 @@ def main():
             _stop_recorder(ffmpeg_proc, args.record)
             if args.save_project and not args.keep_open and not aborted:
                 try:
-                    ok_proj = drv.save_paint_project(args.save_project)
+                    ok_proj = drv.save_paint_project(args.save_project, overwrite=args.overwrite_project)
                     print(f"[LIVE] Saved editable .paint project -> {args.save_project} (ok={ok_proj})", flush=True)
                 except Exception as e:
                     print(f"[LIVE] .paint save skipped: {e}", flush=True)
@@ -1983,6 +2007,7 @@ def main():
             layer_bufs[0][:, :, 3] = 1.0
 
         tot_s = 0
+        pass_stats = []
         for idx, p in enumerate(passes):
             pass_target = p.get("layer_target", target)
             ref = get_scale_target(pass_target, p["sigma"])
@@ -2017,8 +2042,15 @@ def main():
             ns = sum(len(st) for _, st in batches)
             tot_s += ns
             pred = np.clip(np.round(canvas_f), 0, 255).astype(np.uint8)
+            psnr_p = compute_psnr(target, pred)
+            de_p = compute_mean_delta_e(target, pred)
+            pass_stats.append({
+                "name": p["name"], "brush": p["brush"], "diam": p["diam"],
+                "strokes": ns, "psnr_db": round(psnr_p, 2), "mean_delta_e": round(de_p, 2),
+                "layer": p.get("layer_idx", 0) + 1,
+            })
             l_tag = f"L{p['layer_idx']+1}" if "layer_idx" in p else "  "
-            print(f"[SIM] {l_tag} {p['name']:18s} ({p['brush']:14s} d={p['diam']:2d} {args.color_space}): strokes={ns:4d} | PSNR={compute_psnr(target, pred):.2f} dB | dE={compute_mean_delta_e(target, pred):.2f}")
+            print(f"[SIM] {l_tag} {p['name']:18s} ({p['brush']:14s} d={p['diam']:2d} {args.color_space}): strokes={ns:4d} | PSNR={psnr_p:.2f} dB | dE={de_p:.2f}")
 
         if args.style == "ink-wash":
             primary, fine, hatches = extract_ink_wash_strokes(target)
@@ -2054,7 +2086,26 @@ def main():
                 tiles.append(vis)
             grid = np.vstack([np.hstack([tiles[0], tiles[1]]), np.hstack([tiles[2], tiles[3]])])
             Image.fromarray(grid).save(out_path.with_name(out_path.stem + "_layers.png"))
-        print(f"[SIM DONE] {w}x{h} ({args.style}, {args.color_space}, ml={bool(semantic_layers)}): {tot_s} strokes in {time.time()-t0:.1f}s | PSNR={compute_psnr(target, pred):.2f} dB | dE={compute_mean_delta_e(target, pred):.2f} -> {out_path}")
+        elapsed_sim = round(time.time() - t0, 2)
+        psnr_sim = round(compute_psnr(target, pred), 2)
+        de_sim = round(compute_mean_delta_e(target, pred), 2)
+        n_layers_sim = len(semantic_layers) if semantic_layers else (2 if args.style == "ink-wash" else 1)
+        write_run_stats(out_path, {
+            "mode": "simulate",
+            "style": "custom-pass-plan" if args.pass_plan else args.style,
+            "world": args.world,
+            "width": w,
+            "height": h,
+            "layers": n_layers_sim,
+            "total_strokes": tot_s,
+            "duration_sec": elapsed_sim,
+            "psnr_db": psnr_sim,
+            "mean_delta_e": de_sim,
+            "color_space": args.color_space,
+            "inverse_glaze": use_inverse_glaze,
+            "passes": pass_stats,
+        })
+        print(f"[SIM DONE] {w}x{h} ({args.style}, {args.color_space}, ml={bool(semantic_layers)}): {tot_s} strokes in {elapsed_sim:.1f}s | PSNR={psnr_sim:.2f} dB | dE={de_sim:.2f} -> {out_path}")
         return
 
     # --- LIVE CLOSED-LOOP EXECUTION IN MS PAINT ---
@@ -2066,10 +2117,11 @@ def main():
     drv.launch(str(out_path), width=launch_w, height=launch_h, fit_to_window=(args.fit_to_window or ss_active), force_close=args.force_close)
     use_native_cap = bool(args.native_capture) or ss_active or args.fit_to_window or (drv.sw < drv.canvas_w) or (drv.sh < drv.canvas_h)
 
-    ffmpeg_proc = _start_recorder(args.record) if args.record else None
+    ffmpeg_proc = _start_recorder(args.record, fps=args.record_fps) if args.record else None
     t0 = time.time()
     tot_s = 0
     aborted = False
+    live_pass_stats = []
     try:
         if use_bicubic:
             paint_bicubic_gradient_sky(drv, stops, blur_size=None)
@@ -2170,8 +2222,15 @@ def main():
             after = drv.grab_canvas(native=use_native_cap)
             if after.shape[1] != w or after.shape[0] != h:
                 after = cv2.resize(after, (w, h), interpolation=cv2.INTER_AREA)
+            psnr_l = compute_psnr(target, after)
+            de_l = compute_mean_delta_e(target, after)
+            live_pass_stats.append({
+                "name": p["name"], "brush": p["brush"], "diam": p["diam"],
+                "strokes": ns, "psnr_db": round(psnr_l, 2), "mean_delta_e": round(de_l, 2),
+                "layer": cur_layer_idx + 1,
+            })
             l_tag = f"L{cur_layer_idx+1}" if semantic_layers else "  "
-            print(f"[LIVE] {l_tag} {p['name']:18s} ({drv.canvas_w}x{drv.canvas_h}): strokes={ns:4d} | PSNR={compute_psnr(target, after):.2f} dB | dE={compute_mean_delta_e(target, after):.2f} (cache={drv.cache_hits}, picker={drv.picker_hits}, dialogs={drv.dialog_picks})", flush=True)
+            print(f"[LIVE] {l_tag} {p['name']:18s} ({drv.canvas_w}x{drv.canvas_h}): strokes={ns:4d} | PSNR={psnr_l:.2f} dB | dE={de_l:.2f} (cache={drv.cache_hits}, picker={drv.picker_hits}, dialogs={drv.dialog_picks})", flush=True)
 
         if ss_active and not downscaled:
             drv.supersample_downscale(w, h)
@@ -2221,7 +2280,32 @@ def main():
         Image.fromarray(np.hstack([target, final]) if w <= h else np.vstack([target, final])).save(
             out_path.with_name(out_path.stem + "_comparison.png")
         )
-        print(f"[LIVE DONE] {w}x{h} ({args.style}, {args.color_space}, inv={use_inverse_glaze}, pen={args.pen_taper}, ml={bool(semantic_layers)}): {tot_s} strokes in {time.time()-t0:.1f}s | PSNR={compute_psnr(target, final):.2f} dB | dE={compute_mean_delta_e(target, final):.2f} | Focus={compute_psnr(target, final, focus_mask):.2f} dB")
+        elapsed_live = round(time.time() - t0, 2)
+        psnr_live = round(compute_psnr(target, final), 2)
+        de_live = round(compute_mean_delta_e(target, final), 2)
+        focus_psnr = round(compute_psnr(target, final, focus_mask), 2)
+        write_run_stats(out_path, {
+            "mode": "live",
+            "style": "custom-pass-plan" if args.pass_plan else args.style,
+            "world": args.world,
+            "width": w,
+            "height": h,
+            "layers": cur_layer_idx + (2 if args.style == "ink-wash" else 1),
+            "total_strokes": tot_s,
+            "duration_sec": elapsed_live,
+            "psnr_db": psnr_live,
+            "mean_delta_e": de_live,
+            "focus_psnr_db": focus_psnr,
+            "color_space": args.color_space,
+            "inverse_glaze": use_inverse_glaze,
+            "pen_taper": bool(args.pen_taper),
+            "fast_palette": bool(args.fast_palette),
+            "cache_hits": drv.cache_hits,
+            "picker_hits": drv.picker_hits,
+            "dialog_picks": drv.dialog_picks,
+            "passes": live_pass_stats,
+        })
+        print(f"[LIVE DONE] {w}x{h} ({args.style}, {args.color_space}, inv={use_inverse_glaze}, pen={args.pen_taper}, ml={bool(semantic_layers)}): {tot_s} strokes in {elapsed_live:.1f}s | PSNR={psnr_live:.2f} dB | dE={de_live:.2f} | Focus={focus_psnr:.2f} dB")
     except AbortRequestedError as e:
         aborted = True
         print(f"[ABORTED] {e}", flush=True)
@@ -2230,7 +2314,7 @@ def main():
         # Save editable .paint project AFTER stopping recorder so F12 Save As dialog never appears in the video!
         if args.save_project and not args.keep_open and not aborted:
             try:
-                ok_proj = drv.save_paint_project(args.save_project)
+                ok_proj = drv.save_paint_project(args.save_project, overwrite=args.overwrite_project)
                 print(f"[LIVE] Saved editable .paint project -> {args.save_project} (ok={ok_proj})", flush=True)
             except Exception as e:
                 print(f"[LIVE] .paint save skipped: {e}", flush=True)
