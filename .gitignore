@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.mp4
+*.mkv
+*.avi
+*.paint
+*.canvas_rect.json
+calibration.json
+.DS_Store
+Thumbs.db
